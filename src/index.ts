@@ -1,29 +1,47 @@
-import { getInput, getBooleanInput, info, debug, error, setFailed, setOutput } from "@actions/core";
-import { existsSync, statSync } from "fs";
+import { getInput, info, debug, error, setFailed, setOutput, setSecret } from "@actions/core";
 import { open } from "fs/promises";
 import process from "process";
 import path from "path";
 
-import type { Endpoint } from "./api-types";
+import type { Endpoint } from "./api-types.js";
+import { readFileChunk, validateUploadFile } from "./file-io.js";
+import { sanitizeHeaders, sanitizeText, sanitizeUrl } from "./security.js";
+import { parseAndValidateInputs, validateInputs } from "./validation.js";
 
-const apiBase = process.env.NEXUSMODS_API_BASE?.trim() || "https://api.nexusmods.com/v3";
+export { validateInputs };
 
-function createApiClient(apiKey: string) {
+function createApiClient(apiKey: string, apiBase: string) {
   return async function fetchWithAuth(
     url: Parameters<typeof fetch>[0],
     options?: Parameters<typeof fetch>[1],
   ): ReturnType<typeof fetch> {
-    const headers = {
+    const mergedHeaders = new Headers({
       "Content-Type": "application/json",
       apikey: apiKey,
       "User-Agent": "Nexus-Mods/upload-action",
-      ...options?.headers,
-    };
+    });
 
-    const init = { headers, ...options };
-    debug(`Fetching URL: ${url} with options: ${JSON.stringify(init, null, 2)}`);
+    if (options?.headers) {
+      const extraHeaders = new Headers(options.headers);
+      extraHeaders.forEach((value, key) => {
+        mergedHeaders.set(key, value);
+      });
+    }
 
-    return fetch(`${apiBase}${url}`, init);
+    const init: RequestInit = { ...options, headers: mergedHeaders };
+    const fullUrl = `${apiBase}${String(url)}`;
+    debug(
+      `Fetching URL: ${sanitizeUrl(fullUrl)} with options: ${JSON.stringify(
+        {
+          method: init.method ?? "GET",
+          headers: sanitizeHeaders(mergedHeaders),
+        },
+        null,
+        2,
+      )}`,
+    );
+
+    return fetch(fullUrl, init);
   };
 }
 
@@ -66,19 +84,16 @@ async function uploadPart(
   totalParts: number,
   partSize: number,
 ): Promise<PartUploadResult> {
-  const buffer = Buffer.alloc(partSize);
   const offset = (partNumber - 1) * partSize;
-  const { bytesRead } = await fileHandle.read(buffer, 0, partSize, offset);
+  const partData = await readFileChunk(fileHandle, offset, partSize);
 
-  const partData = bytesRead < partSize ? buffer.subarray(0, bytesRead) : buffer;
-
-  info(`Uploading part ${partNumber}/${totalParts} (${bytesRead} bytes)`);
+  info(`Uploading part ${partNumber}/${totalParts} (${partData.length} bytes)`);
 
   const response = await fetch(partUrl, {
     method: "PUT",
     headers: {
       "Content-Type": "application/octet-stream",
-      "Content-Length": String(bytesRead),
+      "Content-Length": String(partData.length),
     },
     body: partData,
   });
@@ -106,6 +121,7 @@ async function uploadParts(
   const fileHandle = await open(filePath, "r");
   const results: PartUploadResult[] = [];
   const totalParts = partUrls.length;
+  let primaryError: unknown;
 
   try {
     // Process parts in batches for controlled concurrency
@@ -116,11 +132,29 @@ async function uploadParts(
         return uploadPart(fileHandle, url, partNumber, totalParts, partSize);
       });
 
-      const batchResults = await Promise.all(batchPromises);
-      results.push(...batchResults);
+      const settled = await Promise.allSettled(batchPromises);
+      const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (firstRejected) {
+        throw firstRejected.reason;
+      }
+      for (const item of settled) {
+        if (item.status === "fulfilled") {
+          results.push(item.value);
+        }
+      }
     }
+  } catch (err) {
+    primaryError = err;
+    throw err;
   } finally {
-    await fileHandle.close();
+    try {
+      await fileHandle.close();
+    } catch (closeErr) {
+      if (!primaryError) {
+        throw closeErr;
+      }
+      debug(`Failed to close file handle after upload error: ${String(closeErr)}`);
+    }
   }
 
   return results;
@@ -157,7 +191,7 @@ async function finaliseUpload(
   api: ApiClient,
 ): Promise<FinaliseUploadEndpoint["response"]> {
   const { id } = params;
-  const url = `/uploads/${id}/finalise`;
+  const url = `/uploads/${encodeURIComponent(id)}/finalise`;
   info(`Finalising upload at: ${url}`);
 
   const response = await api(url, {
@@ -180,7 +214,7 @@ async function pollUploadState(
   maxAttempts = 60,
 ): Promise<GetUploadEndpoint["response"]> {
   const { id } = params;
-  const url = `/uploads/${id}`;
+  const url = `/uploads/${encodeURIComponent(id)}`;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const response = await api(url, {
@@ -212,7 +246,7 @@ async function createModFileVersion(
   api: ApiClient,
 ): Promise<CreateModFileVersionEndpoint["response"]> {
   const { id, ...body } = params;
-  const url = `/mod-files/${id}/versions`;
+  const url = `/mod-files/${encodeURIComponent(id)}/versions`;
   info(`Creating mod file version at: ${url}`);
 
   const response = await api(url, {
@@ -234,7 +268,7 @@ async function addModChangelogEntries(
   api: ApiClient,
 ): Promise<AddModChangelogEntriesEndpoint["response"]> {
   const { id, ...body } = params;
-  const url = `/mods/${id}/changelogs`;
+  const url = `/mods/${encodeURIComponent(id)}/changelogs`;
   info(`Adding a changelog entry at: ${url}`);
 
   const response = await api(url, {
@@ -249,75 +283,62 @@ async function addModChangelogEntries(
   return (await response.json()) as AddModChangelogEntriesEndpoint["response"];
 }
 
-// API limit on file version descriptions
-const MAX_DESCRIPTION_LENGTH = 255;
-
-interface ValidatableInputs {
-  description?: string;
-  changelog?: string;
-  modId?: string;
-}
-
-/**
- * Checks inputs against rules the API would otherwise reject, so we fail before uploading anything.
- * Returns every problem found rather than stopping at the first.
- */
-export function validateInputs({ description, changelog, modId }: ValidatableInputs): string[] {
-  const errors: string[] = [];
-
-  if (description) {
-    const length = description.length;
-    if (length > MAX_DESCRIPTION_LENGTH) {
-      errors.push(`\`description\` is ${length} characters; Max description length is ${MAX_DESCRIPTION_LENGTH}.`);
-    }
-  }
-
-  if (changelog && !modId) {
-    errors.push("`mod_id` is required when `changelog` is set");
-  }
-
-  return errors;
-}
-
-function getOptionalBooleanInput(name: string): boolean | undefined {
-  const value = getInput(name);
-  if (value === "") return undefined;
-  return getBooleanInput(name);
-}
-
 export async function run(): Promise<void> {
   info("Starting NexusMods upload action");
 
+  let secretApiKey = "";
   try {
-    const apiKey = getInput("api_key", { required: true });
-    const api = createApiClient(apiKey);
+    const rawApiKey = getInput("api_key", { required: true });
+    secretApiKey = rawApiKey.trim();
+    if (secretApiKey) {
+      setSecret(secretApiKey);
+    }
 
-    const fileId = getInput("file_id", { required: true });
-    const filename = getInput("filename", { required: true });
-    const version = getInput("version", { required: true });
-    const name = getInput("display_name") || path.basename(filename);
-    const description = getInput("description") || undefined;
-    const category = (getInput("category") || "main") as CreateModFileVersionEndpoint["body"]["file_category"];
-    const archiveExistingVersion = getBooleanInput("archive_existing_version");
-    const primaryModManagerDownload = getOptionalBooleanInput("primary_mod_manager_download");
-    const allowModManagerDownload = getOptionalBooleanInput("allow_mod_manager_download");
-    const showRequirementsPopup = getOptionalBooleanInput("show_requirements_pop_up");
-    const updateModVersion = getOptionalBooleanInput("update_mod_version") || false;
-    const modId = getInput("mod_id") || undefined;
-    const changelog = getInput("changelog") || undefined;
+    const parsed = parseAndValidateInputs({
+      apiKey: rawApiKey,
+      fileId: getInput("file_id", { required: true }),
+      filename: getInput("filename", { required: true }),
+      version: getInput("version", { required: true }),
+      displayName: getInput("display_name"),
+      description: getInput("description"),
+      category: getInput("category"),
+      archiveExistingVersion: getInput("archive_existing_version"),
+      primaryModManagerDownload: getInput("primary_mod_manager_download"),
+      allowModManagerDownload: getInput("allow_mod_manager_download"),
+      showRequirementsPopup: getInput("show_requirements_pop_up"),
+      updateModVersion: getInput("update_mod_version"),
+      modId: getInput("mod_id"),
+      changelog: getInput("changelog"),
+      apiBase: process.env.NEXUSMODS_API_BASE,
+    });
 
-    const validationErrors = validateInputs({ description, changelog, modId });
-    if (validationErrors.length > 0) {
-      for (const message of validationErrors) {
-        error(message, { title: "Invalid input" });
+    if (parsed.errors.length > 0 || !parsed.inputs) {
+      for (const message of parsed.errors) {
+        error(sanitizeText(message, secretApiKey ? [secretApiKey] : []), { title: "Invalid input" });
       }
-      throw new Error(`Input validation failed (${validationErrors.length} problem(s), see above)`);
+      throw new Error(`Input validation failed (${parsed.errors.length} problem(s), see above)`);
     }
 
-    if (!existsSync(filename)) {
-      throw new Error(`File not found: ${filename}`);
-    }
-    const { size: fileSize } = statSync(filename);
+    const {
+      apiKey,
+      apiBase,
+      fileId,
+      filename,
+      version,
+      name,
+      description,
+      category,
+      archiveExistingVersion,
+      primaryModManagerDownload,
+      allowModManagerDownload,
+      showRequirementsPopup,
+      updateModVersion,
+      modId,
+      changelog,
+    } = parsed.inputs;
+
+    const { sizeBytes: fileSize } = await validateUploadFile(filename);
+    const api = createApiClient(apiKey, apiBase);
 
     // Step 1: Create multipart upload
     const {
@@ -372,11 +393,8 @@ export async function run(): Promise<void> {
     }
 
     info("File uploaded successfully to NexusMods.");
-  } catch (error) {
-    if (error instanceof Error) {
-      setFailed(error.message);
-    } else {
-      setFailed(String(error));
-    }
+  } catch (err) {
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    setFailed(sanitizeText(rawMessage, secretApiKey ? [secretApiKey] : []));
   }
 }
