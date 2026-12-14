@@ -15,11 +15,12 @@ inputs:
     required: true
   description:
     description: Description for the uploaded file version used on Nexus Mods (max 255 characters)
+    required: false
   version:
     description: Version string for the uploaded file version (e.g., 1.0.0)
     required: true
   category:
-    description: Category for the uploaded file version
+    description: Category for the uploaded file version (main, optional, or miscellaneous)
     required: false
     default: main
   display_name:
@@ -30,13 +31,13 @@ inputs:
     required: false
     default: 'false'
   primary_mod_manager_download:
-    description: Whether this file is the default download for mod managers
+    description: Whether this file is the default download for mod managers (only valid as true when category is main; API default applies if omitted)
     required: false
   allow_mod_manager_download:
-    description: Whether mod manager downloads are enabled for this file
+    description: Whether mod manager downloads are enabled for this file (API default applies if omitted)
     required: false
   show_requirements_pop_up:
-    description: Whether to show a requirements popup when downloading this file
+    description: Whether to show a requirements popup when downloading this file (API default applies if omitted)
     required: false
   update_mod_version:
     description: Whether to update the mod's version to match this file's version
