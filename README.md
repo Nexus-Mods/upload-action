@@ -8,22 +8,22 @@ This GitHub Action uploads a new version of a file to NexusMods using the NexusM
 
 ## Inputs
 
-| Name                         | Description                                                                                                  | Required | Default  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------ | -------- | -------- |
-| api_key                      | [API key](https://www.nexusmods.com/settings/api-keys)                                                       | Yes      |          |
-| file_id                      | ID of the file to add a version to (See [How to find the file ID](#how-to-find-the-file-id--mod-id))         | Yes      |          |
-| filename                     | Name of the zip file to upload                                                                               | Yes      |          |
-| version                      | Version string for the uploaded file version (e.g., 1.0.0)                                                   | Yes      |          |
-| display_name                 | Display name for the uploaded file version                                                                   | No       | filename |
-| description                  | Description for the uploaded file version (max 255 characters)                                               | No       |          |
-| category                     | Category for the uploaded file version                                                                       | No       | main     |
-| archive_existing_version     | Archive the existing version when uploading a new version                                                    | No       | false    |
-| primary_mod_manager_download | Whether this file is the default download for mod managers                                                   | No       | false    |
-| allow_mod_manager_download   | Whether mod manager downloads are enabled for this file                                                      | No       | true     |
-| show_requirements_pop_up     | Whether to show a requirements popup when downloading this file                                              | No       | false    |
-| update_mod_version           | Whether to update the mod's version to match this file's version                                             | No       | false    |
-| mod_id                       | Mod ID on Nexus Mods. Required if `changelog` is set (See [How to find the mod ID](#how-to-find-the-file-id--mod-id)) | No       |          |
-| changelog                    | Changelog text to add for this version. Requires `mod_id` to be set                                          | No       |          |
+| Name                         | Description                                                                                                           | Required | Default         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------- | --------------- |
+| api_key                      | [API key](https://www.nexusmods.com/settings/api-keys)                                                                | Yes      |                 |
+| file_id                      | ID of the file to add a version to (See [How to find the file ID](#how-to-find-the-file-id--mod-id))                  | Yes      |                 |
+| filename                     | Name of the zip file to upload                                                                                        | Yes      |                 |
+| version                      | Version string for the uploaded file version (e.g., 1.0.0)                                                            | Yes      |                 |
+| display_name                 | Display name for the uploaded file version                                                                            | No       | filename        |
+| description                  | Description for the uploaded file version (max 255 characters)                                                        | No       |                 |
+| category                     | Category for the uploaded file version (`main`, `optional`, or `miscellaneous`)                                       | No       | main            |
+| archive_existing_version     | Archive the existing version when uploading a new version                                                             | No       | false           |
+| primary_mod_manager_download | Whether this file is the default download for mod managers (can only be `true` when `category` is `main`)             | No       | _(API default)_ |
+| allow_mod_manager_download   | Whether mod manager downloads are enabled for this file                                                               | No       | _(API default)_ |
+| show_requirements_pop_up     | Whether to show a requirements popup when downloading this file                                                       | No       | _(API default)_ |
+| update_mod_version           | Whether to update the mod's version to match this file's version                                                      | No       | false           |
+| mod_id                       | Mod ID on Nexus Mods. Required if `changelog` is set (See [How to find the mod ID](#how-to-find-the-file-id--mod-id)) | No       |                 |
+| changelog                    | Changelog text to add for this version. Requires `mod_id` to be set                                                   | No       |                 |
 
 ## Outputs
 
@@ -59,7 +59,7 @@ To get a file ID or mod ID to use in this action, you need to have created a mod
 
 ### Requirements
 
-This project requires Node v20 or higher
+This project requires Node v24 or higher.
 
 ### Running locally
 
@@ -82,10 +82,18 @@ Optional environment variables:
 - `INPUT_UPDATE_MOD_VERSION`
 - `INPUT_MOD_ID`
 - `INPUT_CHANGELOG`
-- `NEXUSMODS_API_BASE` - Override the API base URL (defaults to `https://api.nexusmods.com/v3`)
+- `NEXUSMODS_API_BASE` - Override the API base URL (defaults to `https://api.nexusmods.com/v3`; must use `https:`, or `http:` for local loopback testing only)
 - `ACTIONS_STEP_DEBUG=true` - Enable debug output
 
 Then run `npm run local-action` to build and run the action locally.
+
+### Testing
+
+Run the offline test suite (no network access to Nexus Mods required):
+
+```bash
+npm test
+```
 
 Before committing you must build the project with `npm run build`.
 

@@ -21,6 +21,7 @@
   "scripts": {
     "check": "npx tsc --noEmit",
     "build": "npx rollup --config rollup.config.ts --configPlugin @rollup/plugin-typescript",
+    "test": "npx tsc -p tsconfig.test.json && node --test .temp/test-build/test",
     "format:write": "npx prettier --write .",
     "format:check": "npx prettier --check .",
     "local-action": "npx @github/local-action . src/index.ts .env",
